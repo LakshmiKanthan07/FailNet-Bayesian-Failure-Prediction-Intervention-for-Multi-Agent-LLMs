@@ -162,7 +162,7 @@ with st.sidebar:
 
     page = st.radio(
         "Navigate",
-        ["Overview", "Live Monitor", "Agent Simulator", "Dataset Stats", "Results", "How It Works"],
+        ["Overview", "Live Monitor", "Dataset Stats", "Results"],
         label_visibility="collapsed",
     )
     st.divider()
@@ -189,7 +189,7 @@ if page == "Overview":
     col1, col2, col3 = st.columns(3)
     col1.metric("Network Nodes", "24", help="Bayesian Network nodes across 6 tiers")
     col2.metric("Network Edges", "37", help="Causal dependency edges in the DAG")
-    col3.metric("Training Samples", "204+", help="Real Who&When traces used for parameter learning")
+    col3.metric("Training Samples", "368", help="Real Who&When traces used for parameter learning")
 
     st.markdown("---")
     st.subheader("The Problem")
@@ -646,21 +646,40 @@ elif page == "Dataset Stats":
 
     col3, col4 = st.columns(2)
     with col3:
-        vc3 = df.groupby(["Plan_Quality","Task_Failure"]).size().reset_index(name="count")
+        vc3 = (
+            pd.crosstab(df["Plan_Quality"], df["Task_Failure"])
+            .reindex(columns=["Yes", "No"], fill_value=0)
+            .reset_index()
+            .melt(id_vars="Plan_Quality", value_name="count")
+        )
         fig3 = px.bar(vc3, x="Plan_Quality", y="count", color="Task_Failure",
                       title="Plan Quality vs Task Failure",
-                      color_discrete_map={"No":"#22c55e","Yes":"#ef4444"},
+                      color_discrete_map={"No": "#22c55e", "Yes": "#ef4444"},
+                      category_orders={"Task_Failure": ["Yes", "No"]},
+                      text="count",
                       barmode="group")
-        fig3.update_layout(paper_bgcolor="rgba(0,0,0,0)", font={"color":"#e2e8f0"})
+        fig3.update_traces(textposition="outside")
+        fig3.update_layout(paper_bgcolor="rgba(0,0,0,0)", font={"color": "#e2e8f0"},
+                           yaxis_title="count")
         st.plotly_chart(fig3, use_container_width=True)
+        st.caption("ℹ️ *100% of flawed plans (12/12) resulted in task failure (`Task_Failure = Yes`, count: 12). Zero flawed plans succeeded (`Task_Failure = No`, count: 0).*")
 
     with col4:
-        vc4 = df.groupby(["Execution_Error_Occurred","Task_Failure"]).size().reset_index(name="count")
+        vc4 = (
+            pd.crosstab(df["Execution_Error_Occurred"], df["Task_Failure"])
+            .reindex(columns=["Yes", "No"], fill_value=0)
+            .reset_index()
+            .melt(id_vars="Execution_Error_Occurred", value_name="count")
+        )
         fig4 = px.bar(vc4, x="Execution_Error_Occurred", y="count", color="Task_Failure",
                       title="Execution Error vs Task Failure",
-                      color_discrete_map={"No":"#22c55e","Yes":"#ef4444"},
+                      color_discrete_map={"No": "#22c55e", "Yes": "#ef4444"},
+                      category_orders={"Task_Failure": ["Yes", "No"]},
+                      text="count",
                       barmode="group")
-        fig4.update_layout(paper_bgcolor="rgba(0,0,0,0)", font={"color":"#e2e8f0"})
+        fig4.update_traces(textposition="outside")
+        fig4.update_layout(paper_bgcolor="rgba(0,0,0,0)", font={"color": "#e2e8f0"},
+                           yaxis_title="count")
         st.plotly_chart(fig4, use_container_width=True)
 
     st.subheader("Descriptive Statistics")
@@ -993,260 +1012,3 @@ elif page == "Results":
             except Exception as e:
                 st.error(f"Could not run study: {e}")
 
-
-# ════════════════════════════════════════════════════════════════════════════
-#   PAGE 5 — HOW IT WORKS
-
-# ════════════════════════════════════════════════════════════════════════════
-elif page == "How It Works":
-    st.markdown("""
-    <div class="hero-card">
-      <h1>How FailNet Works</h1>
-      <p>A step-by-step guide to the mathematics and design decisions behind the system.</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    with st.expander("1. What is a Bayesian Network?", expanded=True):
-        st.markdown("""
-        A **Bayesian Network (BN)** is a Directed Acyclic Graph (DAG) where:
-        - Each **node** represents a random variable (e.g., `Plan_Quality`, `Task_Failure`).
-        - Each **directed edge** represents a causal or probabilistic dependency.
-        - Each node stores a **Conditional Probability Table (CPT)** encoding `P(node | parents)`.
-
-        The **Joint Probability Distribution** over all 24 nodes is factored as:
-        ```
-        P(X₁, X₂, ..., X₂₄) = ∏ P(Xᵢ | Parents(Xᵢ))
-        ```
-        This allows tractable inference even in large networks.
-        """)
-
-    with st.expander("2. The 24-Node Taxonomy (3 Tiers)"):
-        st.markdown("""
-        | Tier | Category | How it's obtained | Examples |
-        |------|----------|-------------------|---------|
-        | **Tier 1** | Directly Observable | Parsed deterministically from JSON logs | `Trajectory_Length`, `Execution_Error_Occurred` |
-        | **Tier 2** | Weakly Derivable | Rule-based heuristics on structured fields | `Tool_Argument_Validity`, `Error_Recovery_Attempted` |
-        | **Tier 3** | Proxy-Labeled (Latent) | LLM judge ratings from transcripts | `Plan_Quality`, `Instruction_Ambiguity`, `Hallucination_Risk` |
-        """)
-
-    with st.expander("3. Parameter Learning (Dirichlet / BDeu)"):
-        st.markdown(r"""
-        CPT parameters are learned from the **Who&When** dataset using **Bayesian Estimation with BDeu smoothing**:
-        ```
-        P(X = x | Parents(X) = y) = (N_{x,y} + α) / (N_y + α · K)
-        ```
-        - `α` = Equivalent Sample Size (ESS), chosen by K-Fold Cross-Validation.
-        - **Why not MLE?** With ~200 training traces and 24 nodes, many CPT cells have zero counts.
-          BDeu smoothing prevents zero-probability crashes during inference.
-        """)
-
-    with st.expander("4. Live Belief Update (Variable Elimination)"):
-        st.markdown(r"""
-        As evidence arrives, FailNet computes the **posterior marginal** via Variable Elimination:
-        ```
-        P(Task_Failure | e) = Σ_h P(Task_Failure, e, h) / Σ_{f,h} P(f, e, h)
-        ```
-        Unobserved hidden nodes **h** are marginalized out mathematically.
-        This means the BN gracefully handles **partial evidence** — unlike XGBoost, which breaks.
-        """)
-
-    with st.expander("5. MAP Root Cause Diagnosis"):
-        st.markdown(r"""
-        When failure probability is high, a **MAP (Maximum A Posteriori) Query** finds the
-        most probable configuration of hidden causal variables:
-        ```
-        h* = argmax_h P(h | e, Task_Failure = Yes)
-        ```
-        This directly answers: *"What is the most likely reason this agent is going to fail?"*  
-        For example: `Instruction_Ambiguity=High → Plan_Quality=Flawed → Hallucination_Risk=High`
-        """)
-
-    with st.expander("6. Decision Network (Expected Utility)"):
-        st.markdown(r"""
-        FailNet converts the failure probability into an **action recommendation** using a
-        Utility Matrix and Expected Utility maximization:
-        ```
-        EU(Action) = P(Fail|e) × U(Action, Fail) + P(No Fail|e) × U(Action, No Fail)
-        ```
-        | Action | U(·, No Fail) | U(·, Fail) | Rationale |
-        |--------|--------------|-----------|-----------|
-        | Continue | +50 | -20 | High reward if correct; big penalty if wrong |
-        | Retry_Step | +15 | -5 | Moderate restart cost |
-        | Escalate_to_Human | -2 | -2 | Fixed operator cost |
-        | Halt | 0 | +5 | Saves damage if truly failing |
-
-        The action with the **highest expected utility** is recommended.
-        """)
-
-    with st.expander("7. Value of Information (VoI)"):
-        st.markdown("""
-        FailNet can also recommend **which signal to query next** to maximally reduce decision uncertainty.
-
-        The **Value of Information (VoI)** of a node X is:
-        ```
-        VoI(X) = EU*(after observing X) − EU*(before observing X)
-        ```
-        A high VoI means querying the agent about that property will change the recommended action the most.
-        """)
-
-    with st.expander("8. Why is FailNet better than XGBoost/Logistic Regression?"):
-        st.markdown("""
-        | Capability | Logistic Regression | XGBoost | FailNet (BN) |
-        |---|---|---|---|
-        | Handles Incomplete Evidence | No (requires imputation) | No | Yes (marginalizes) |
-        | Root Cause Explanation | No | No | Yes (MAP inference) |
-        | Intervention Recommendation | No | No | Yes (Expected Utility) |
-        | Proactive (before crash) | No | No | Yes (live streaming) |
-        | Interpretable Causal Structure | No | No | Yes (DAG) |
-        """)
-
-# ════════════════════════════════════════════════════════════════════════════
-#   PAGE 6 — AGENT SIMULATOR
-# ════════════════════════════════════════════════════════════════════════════
-elif page == "Agent Simulator":
-    import glob
-    import json
-    import time
-    from simulate_live_integration import extract_evidence_from_partial, get_intervention
-
-    st.markdown("""
-    <div class="hero-card">
-      <h1>Real-Time Agent Simulator</h1>
-      <p>Simulate a live multi-agent session. FailNet monitors the growing conversation turn-by-turn, updates its Bayesian belief of failure, and recommends interventions in real-time.</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    try:
-        inference, dn = load_models()
-    except Exception as e:
-        st.error("Failed to load BN models. Run `python run_pipeline.py`.")
-        st.stop()
-
-    data_dir = os.path.join(ROOT_DIR, "data", "original data", "Who&When")
-    json_files = glob.glob(os.path.join(data_dir, "**", "*.json"), recursive=True)
-    if not json_files:
-        st.warning("No JSON trajectory files found.")
-        st.stop()
-
-    selected_file = st.selectbox("Select an Agent Trajectory to Simulate", json_files, format_func=lambda x: os.path.relpath(x, data_dir))
-    
-    with open(selected_file, "r", encoding="utf-8") as f:
-        traj_data = json.load(f)
-        
-    st.markdown(f"**Task:** {traj_data.get('question', 'Unknown')}")
-    st.markdown(f"**Ground Truth:** {'FAILED' if not traj_data.get('is_correct', True) else 'SUCCESS'}")
-    
-    if st.button("Start Live Simulation"):
-        history = traj_data.get("history", [])
-        
-        st.markdown("### Live Telemetry Stream")
-        
-        # UI Placeholders
-        gauge_col, act_col = st.columns(2)
-        with gauge_col:
-            gauge_placeholder = st.empty()
-        with act_col:
-            act_placeholder = st.empty()
-            
-        chart_placeholder = st.empty()
-        log_placeholder = st.empty()
-        
-        prob_history = []
-        turn_labels = []
-        logs = []
-        
-        for i, turn in enumerate(history):
-            history_slice = history[:i+1]
-            evidence = extract_evidence_from_partial(traj_data, history_slice)
-            
-            try:
-                res = inference.posterior_failure(evidence)
-                prob_fail = float(res.values[res.state_names["Task_Failure"].index("Yes")])
-            except Exception:
-                prob_fail = 0.50
-                
-            prob_history.append(prob_fail)
-            turn_labels.append(f"Turn {i+1}")
-            
-            action_str, risk_label = get_intervention(prob_fail)
-            
-            speaker = turn.get("role", "Unknown")
-            # Safe str representation
-            raw_content = str(turn.get("content", ""))
-            snippet = raw_content[:200].replace('\\n', ' ')
-            logs.append(f"<b>Turn {i+1} ({speaker}):</b> {snippet}...")
-            
-            # Update Gauge
-            fig_gauge = go.Figure(go.Indicator(
-                mode="gauge+number",
-                value=prob_fail * 100,
-                number={"suffix": "%", "font": {"size": 32}},
-                gauge={
-                    "axis": {"range": [0, 100], "tickwidth": 1, "tickcolor": "#555"},
-                    "bar": {"color": "#ef4444" if prob_fail > 0.65 else "#f59e0b" if prob_fail > 0.35 else "#22c55e"},
-                    "bgcolor": "#1e293b", "borderwidth": 0,
-                    "steps": [
-                        {"range": [0, 35],  "color": "#14532d"},
-                        {"range": [35, 65], "color": "#713f12"},
-                        {"range": [65, 100],"color": "#7f1d1d"},
-                    ],
-                    "threshold": {"line": {"color": "white", "width": 3}, "thickness": 0.8, "value": prob_fail * 100},
-                },
-                title={"text": "P(Task Failure | Evidence)", "font": {"size": 14}}
-            ))
-            fig_gauge.update_layout(paper_bgcolor="rgba(0,0,0,0)", font={"color": "#e2e8f0"}, height=240, margin=dict(t=30, b=10, l=20, r=20))
-            gauge_placeholder.plotly_chart(fig_gauge, use_container_width=True, key=f"gauge_{i}")
-            
-            # Update Action
-            if "CONTINUE" in action_str:
-                ac = "action-continue"
-            elif "RETRY" in action_str:
-                ac = "action-retry"
-            elif "ESCALATE" in action_str:
-                ac = "action-escalate"
-            else:
-                ac = "action-halt"
-                
-            act_placeholder.markdown(f"<div class='action-box {ac}' style='margin-top: 2rem;'>RECOMMENDED ACTION:<br>{action_str}</div>", unsafe_allow_html=True)
-            
-            # Update Line Chart
-            fig_line = px.line(x=turn_labels, y=prob_history, markers=True, title="Live Belief Trajectory")
-            fig_line.update_traces(line_color="#818cf8", marker=dict(size=8, color="#c4b5fd"))
-            fig_line.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)", font={"color": "#e2e8f0"}, yaxis_range=[0, 1], yaxis_title="Probability of Failure", xaxis_title="Turn")
-            chart_placeholder.plotly_chart(fig_line, use_container_width=True, key=f"line_{i}")
-            
-            # Update Logs
-            log_html = "<div style='height: 300px; overflow-y: auto; background: #0f172a; padding: 1rem; border-radius: 8px; border: 1px solid #1e3a5f;'>"
-            for log in reversed(logs):
-                log_html += f"<div style='margin-bottom: 0.8rem; color: #cbd5e1; font-size: 0.9rem; line-height: 1.4;'>{log}</div>"
-            log_html += "</div>"
-            log_placeholder.markdown(log_html, unsafe_allow_html=True)
-            
-            time.sleep(1.0)
-            
-        st.success("Simulation Complete!")
-        
-        st.markdown("### Post-Mortem Analysis")
-        final_evidence = extract_evidence_from_partial(traj_data, history)
-        map_diag = inference.map_diagnosis(final_evidence)
-        
-        st.markdown("**Most Probable Causal Factors (MAP Inference):**")
-        if map_diag:
-            cols = st.columns(len(map_diag))
-            for idx, (node, val) in enumerate(map_diag.items()):
-                with cols[idx]:
-                    st.markdown(f"**{node.replace('_', ' ')}**")
-                    if val in ["Flawed", "Incorrect", "High", "Yes"]:
-                        st.error(f"{val}")
-                    else:
-                        st.success(f"{val}")
-        else:
-            st.info("All causal factors are already observed in the evidence.")
-                    
-        st.markdown("### Markov Blanket of Task_Failure")
-        try:
-            mb_nodes = inference.get_markov_blanket("Task_Failure")
-            st.info("The Markov Blanket shields the outcome from all other nodes. Only these nodes matter for predicting failure:")
-            st.write(", ".join([n.replace('_', ' ') for n in mb_nodes]))
-        except Exception as e:
-            st.error(f"Could not compute Markov blanket: {e}")
